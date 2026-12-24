@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#1b1140">
+  <title>Livy's Number Munchers</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #140d33;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      overscroll-behavior: none;
+      position: fixed;
+    }
+    #game {
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    // ===== mobile design canvas (same approach as Sandwich Shop Tycoon) =====
+    const DESIGN_W = 500;
+    const DESIGN_H = 900;
+    let scale = 1, offsetX = 0, offsetY = 0, dpr = 1;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const cssW = window.innerWidth;
+      const cssH = window.innerHeight;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      canvas.style.width = cssW + "px";
+      canvas.style.height = cssH + "px";
+      scale = Math.min(cssW / DESIGN_W, cssH / DESIGN_H);
+      offsetX = (cssW - DESIGN_W * scale) / 2;
+      offsetY = (cssH - DESIGN_H * scale) / 2;
+    }
+    function applyTransform() {
+      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, offsetX * dpr, offsetY * dpr);
+    }
+    function screenToDesign(x, y) {
+      return { x: (x - offsetX) / scale, y: (y - offsetY) / scale };
+    }
+
+    // ===== layout =====
+    const COLS = 5, ROWS = 5;
+    const CELL = 88;
+    const GRID_X = (DESIGN_W - COLS * CELL) / 2;   // 30
+    const GRID_Y = 200;
+    const GRID_W = COLS * CELL;
+    const GRID_H = ROWS * CELL;
+
+    const PAD_CX = 135, PAD_CY = 775, PAD_BTN = 64, PAD_GAP = 70;
+    const MUNCH_CX = 372, MUNCH_CY = 775, MUNCH_R = 78;
+    const MUTE_CX = 44, MUTE_CY = 862, MUTE_R = 26;
+
+    function cellX(c) { return GRID_X + c * CELL; }
+    function cellY(r) { return GRID_Y + r * CELL; }
+    function cellCX(c) { return cellX(c) + CELL / 2; }
+    function cellCY(r) { return cellY(r) + CELL / 2; }
+
+    // ===== helpers =====
+    function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+    function pick(arr) { return arr[randInt(0, arr.length - 1)]; }
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = randInt(0, i);
+        const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+      }
+      return arr;
+    }
+    function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    // ===== the munching rules =====
+    // Each rule knows how to make a RIGHT number and a WRONG number.
+    function numberRule(label, lo, hi, test) {
+      const right = [], wrong = [];
+      for (let n = lo; n <= hi; n++) (test(n) ? right : wrong).push(n);
+      return {
+        label: label,
+        right: function () { const n = pick(right); return { text: String(n), ok: true }; },
+        wrong: function () { const n = pick(wrong); return { text: String(n), ok: false }; }
+      };
+    }
+    function plusRule(target) {
+      return {
+        label: "anything that EQUALS " + target,
+        right: function () {
+          const a = randInt(0, target);
+          return { text: a + "+" + (target - a), ok: true };
+        },
+        wrong: function () {
+          let a, b;
+          do { a = randInt(0, target); b = randInt(0, target); } while (a + b === target);
+          return { text: a + "+" + b, ok: false };
+        }
+      };
+    }
+    function minusRule(target) {
+      return {
+        label: "anything that EQUALS " + target,
+        right: function () {
+          const b = randInt(0, 9);
+          return { text: (target + b) + "-" + b, ok: true };
+        },
+        wrong: function () {
+          let a, b;
+          do { a = randInt(target, target + 9); b = randInt(0, 9); } while (a - b === target);
+          return { text: a + "-" + b, ok: false };
+        }
+      };
+    }
+
+    const RULES = [
+      numberRule("EVEN numbers", 1, 40, n => n % 2 === 0),
+      numberRule("ODD numbers", 1, 40, n => n % 2 === 1),
+      plusRule(10),
+      numberRule("numbers you COUNT BY 5s", 1, 60, n => n % 5 === 0),
+      numberRule("numbers LESS THAN 20", 1, 40, n => n < 20),
+      plusRule(12),
+      numberRule("numbers you COUNT BY 10s", 1, 100, n => n % 10 === 0),
+      numberRule("numbers you COUNT BY 3s", 1, 40, n => n % 3 === 0),
+      minusRule(10),
+      numberRule("numbers MORE THAN 50", 1, 100, n => n > 50),
+      numberRule("numbers you COUNT BY 4s", 1, 48, n => n % 4 === 0),
+      plusRule(15)
+    ];
+
+    // ===== game state =====
+    const STATE_TITLE = 0, STATE_PLAY = 1, STATE_CLEAR = 2, STATE_OVER = 3;
+    let state = STATE_TITLE;
+
+    let level = 1;
+    let score = 0;
+    let best = 0;
+    try { best = parseInt(localStorage.getItem("livyMunchBest") || "0", 10) || 0; } catch (e) { best = 0; }
+
+    let lives = 3;
+    const MAX_LIVES = 5;
+
+    let grid = [];          // grid[r][c] = {text, ok} or null
+    let rule = RULES[0];
+    let leftToMunch = 0;
+
+    const muncher = { c: 2, r: 2, px: 0, py: 0, chomp: 0, squash: 0, safe: 0 };
+    let troggles = [];
+    let troggleTimer = 0;
+    let troggleEvery = 1.15;    // seconds between troggle steps
+
+    let sparks = [];            // happy confetti bits
+    let floaters = [];          // "+10" / "OOPS" text
+    let flash = 0;              // red screen flash after a mistake
+    let shake = 0;
+    let bannerPulse = 0;
+    let clearTimer = 0;
+    let time = 0;
+
+    // ===== sound (tiny beeps, no files) =====
+    let audioCtx = null;
+    let muted = false;
+    try { muted = localStorage.getItem("livyMunchMuted") === "1"; } catch (e) { muted = false; }
+
+    function beep(freq, dur, type, vol) {
+      if (muted) return;
+      try {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          audioCtx = new AC();
+        }
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        const t0 = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type || "square";
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(vol || 0.16, t0 + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(t0); osc.stop(t0 + dur + 0.02);
+      } catch (e) { /* no sound, no problem */ }
+    }
+    function soundYum() { beep(520, 0.09, "square", 0.15); setTimeout(() => beep(780, 0.12, "square", 0.15), 70); }
+    function soundOops() { beep(200, 0.18, "sawtooth", 0.14); setTimeout(() => beep(140, 0.22, "sawtooth", 0.14), 120); }
+    function soundStep() { beep(340, 0.04, "triangle", 0.07); }
+    function soundLevel() {
+      [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.14, "square", 0.15), i * 110));
+    }
+    function soundOver() {
+      [440, 370, 294, 220].forEach((f, i) => setTimeout(() => beep(f, 0.22, "sawtooth", 0.14), i * 170));
+    }
+
+    // ===== building a level =====
+    function trogglesForLevel(n) {
+      if (n <= 1) return 0;
+      if (n <= 3) return 1;
+      if (n <= 6) return 2;
+      return 3;
+    }
+
+    function buildLevel() {
+      rule = RULES[(level - 1) % RULES.length];
+
+      // Pick how many right answers hide in the grid: always a friendly amount.
+      const total = COLS * ROWS;
+      const rightCount = randInt(7, 9);
+      const cells = [];
+      const seen = {};
+      let guard = 0;
+      while (cells.length < rightCount && guard < 500) {
+        guard++;
+        const c = rule.right();
+        if (seen[c.text]) continue;
+        seen[c.text] = true;
+        cells.push(c);
+      }
+      guard = 0;
+      while (cells.length < total && guard < 800) {
+        guard++;
+        const c = rule.wrong();
+        if (seen[c.text]) continue;
+        seen[c.text] = true;
+        cells.push(c);
+      }
+      while (cells.length < total) cells.push(rule.wrong()); // safety net
+      shuffle(cells);
+
+      grid = [];
+      leftToMunch = 0;
+      for (let r = 0; r < ROWS; r++) {
+        const row = [];
+        for (let c = 0; c < COLS; c++) {
+          const cell = cells[r * COLS + c];
+          row.push(cell);
+          if (cell.ok) leftToMunch++;
+        }
+        grid.push(row);
+      }
+
+      // Muncher starts in the middle, on a safe empty-ish spot.
+      muncher.c = 2; muncher.r = 2;
+      muncher.px = cellCX(muncher.c);
+      muncher.py = cellCY(muncher.r);
+      muncher.safe = 0.8;
+      muncher.chomp = 0;
+
+      // Troggles creep in from the edges, far from the middle.
+      troggles = [];
+      const corners = shuffle([
+        { c: 0, r: 0, color: "#ff6b8a" },
+        { c: COLS - 1, r: 0, color: "#6bd0ff" },
+        { c: 0, r: ROWS - 1, color: "#ffa23e" },
+        { c: COLS - 1, r: ROWS - 1, color: "#c58bff" }
+      ]);
+      const count = trogglesForLevel(level);
+      for (let i = 0; i < count; i++) {
+        const spot = corners[i];
+        troggles.push({
+          c: spot.c, r: spot.r,
+          px: cellCX(spot.c), py: cellCY(spot.r),
+          tc: spot.c, tr: spot.r,
+          color: spot.color,
+          bob: Math.random() * 6
+        });
+      }
+      troggleTimer = 0;
+      troggleEvery = Math.max(0.85, 1.25 - level * 0.03);
+      bannerPulse = 1;
+      sparks = [];
+      floaters = [];
+    }
+
+    function startGame() {
+      level = 1;
+      score = 0;
+      lives = 3;
+      buildLevel();
+      state = STATE_PLAY;
+    }
+
+    // ===== actions =====
+    function moveMuncher(dc, dr) {
+      if (state !== STATE_PLAY) return;
+      const nc = clamp(muncher.c + dc, 0, COLS - 1);
+      const nr = clamp(muncher.r + dr, 0, ROWS - 1);
+      if (nc === muncher.c && nr === muncher.r) return;
+      muncher.c = nc; muncher.r = nr;
+      soundStep();
+      checkTroggleHit();
+    }
+
+    function addFloater(text, color, x, y) {
+      floaters.push({ text: text, color: color, x: x, y: y, life: 1 });
+    }
+    function addSparks(x, y, color) {
+      for (let i = 0; i < 14; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = 60 + Math.random() * 170;
+        sparks.push({
+          x: x, y: y,
+          vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60,
+          life: 1, color: color
+        });
+      }
+    }
+
+    function munch() {
+      if (state !== STATE_PLAY) return;
+      const cell = grid[muncher.r][muncher.c];
+      muncher.chomp = 0.3;
+      muncher.squash = 1;
+      if (!cell) { soundStep(); return; }
+
+      grid[muncher.r][muncher.c] = null;
+      const x = cellCX(muncher.c), y = cellCY(muncher.r);
+
+      if (cell.ok) {
+        leftToMunch--;
+        score += 10;
+        soundYum();
+        addSparks(x, y, "#ffe066");
+        addFloater("+10", "#8ef08e", x, y - 10);
+        if (leftToMunch <= 0) levelClear();
+      } else {
+        soundOops();
+        flash = 0.55;
+        shake = 10;
+        addFloater("OOPS!", "#ff8080", x, y - 10);
+        loseLife();
+      }
+    }
+
+    function levelClear() {
+      if (state === STATE_CLEAR) return;
+      score += 50;
+      state = STATE_CLEAR;
+      clearTimer = 0;
+      soundLevel();
+    }
+
+    function loseLife() {
+      lives--;
+      muncher.safe = 1.8;
+      if (lives <= 0) {
+        lives = 0;
+        state = STATE_OVER;
+        if (score > best) {
+          best = score;
+          try { localStorage.setItem("livyMunchBest", String(best)); } catch (e) {}
+        }
+        setTimeout(soundOver, 260);
+      }
+    }
+
+    function checkTroggleHit() {
+      if (state !== STATE_PLAY || muncher.safe > 0) return;
+      for (let i = 0; i < troggles.length; i++) {
+        const t = troggles[i];
+        if (t.c === muncher.c && t.r === muncher.r) {
+          soundOops();
+          flash = 0.6;
+          shake = 14;
+          addFloater("BONK!", "#ff8080", cellCX(muncher.c), cellCY(muncher.r) - 10);
+          // Muncher hops back to the middle for a fresh start.
+          muncher.c = 2; muncher.r = 2;
+          loseLife();
+          return;
+        }
+      }
+    }
+
+    function stepTroggles() {
+      for (let i = 0; i < troggles.length; i++) {
+        const t = troggles[i];
+        const options = [];
+        if (t.c > 0) options.push([-1, 0]);
+        if (t.c < COLS - 1) options.push([1, 0]);
+        if (t.r > 0) options.push([0, -1]);
+        if (t.r < ROWS - 1) options.push([0, 1]);
+        if (!options.length) continue;
+
+        let move;
+        // Mostly wander, sometimes sniff out the muncher. Gentle on purpose.
+        const chaseChance = Math.min(0.45, 0.18 + level * 0.025);
+        if (Math.random() < chaseChance) {
+          const dx = muncher.c - t.c, dy = muncher.r - t.r;
+          if (Math.abs(dx) > Math.abs(dy)) move = [Math.sign(dx), 0];
+          else if (dy !== 0) move = [0, Math.sign(dy)];
+          else move = [Math.sign(dx), 0];
+          if (move[0] === 0 && move[1] === 0) move = pick(options);
+        } else {
+          move = pick(options);
+        }
+        t.c = clamp(t.c + move[0], 0, COLS - 1);
+        t.r = clamp(t.r + move[1], 0, ROWS - 1);
+      }
+      checkTroggleHit();
+    }
+
+    // ===== input =====
+    let downPt = null;
+    let downTime = 0;
+
+    function handleDown(x, y) {
+      if (!audioCtx) beep(1, 0.01, "sine", 0.0001); // wake audio on first touch
+      downPt = { x: x, y: y };
+      downTime = time;
+
+      if (state === STATE_TITLE) { startGame(); downPt = null; return; }
+      if (state === STATE_CLEAR) {
+        if (clearTimer > 0.35) {
+          level++;
+          if (level % 2 === 1 && lives < MAX_LIVES) lives++;  // a little gift
+          buildLevel();
+          state = STATE_PLAY;
+        }
+        downPt = null; return;
+      }
+      if (state === STATE_OVER) {
+        if (clearTimer > 0.6) startGame();
+        downPt = null; return;
+      }
+
+      // mute button
+      if (Math.hypot(x - MUTE_CX, y - MUTE_CY) <= MUTE_R + 10) {
+        muted = !muted;
+        try { localStorage.setItem("livyMunchMuted", muted ? "1" : "0"); } catch (e) {}
+        downPt = null;
+        return;
+      }
+      // MUNCH button
+      if (Math.hypot(x - MUNCH_CX, y - MUNCH_CY) <= MUNCH_R + 6) { munch(); downPt = null; return; }
+      // D-pad
+      const pad = [
+        { dx: 0, dy: -1, x: PAD_CX, y: PAD_CY - PAD_GAP },
+        { dx: 0, dy: 1, x: PAD_CX, y: PAD_CY + PAD_GAP },
+        { dx: -1, dy: 0, x: PAD_CX - PAD_GAP, y: PAD_CY },
+        { dx: 1, dy: 0, x: PAD_CX + PAD_GAP, y: PAD_CY }
+      ];
+      for (let i = 0; i < pad.length; i++) {
+        const b = pad[i];
+        if (Math.abs(x - b.x) <= PAD_BTN / 2 + 8 && Math.abs(y - b.y) <= PAD_BTN / 2 + 8) {
+          moveMuncher(b.dx, b.dy);
+          downPt = null;
+          return;
+        }
+      }
+    }
+
+    function handleUp(x, y) {
+      if (!downPt || state !== STATE_PLAY) { downPt = null; return; }
+      const dx = x - downPt.x, dy = y - downPt.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 34) {
+        // swipe anywhere = move one square
+        if (Math.abs(dx) > Math.abs(dy)) moveMuncher(Math.sign(dx), 0);
+        else moveMuncher(0, Math.sign(dy));
+        downPt = null;
+        return;
+      }
+
+      // tap on the grid: tap your own square to munch, tap a neighbour to step there
+      if (x >= GRID_X && x <= GRID_X + GRID_W && y >= GRID_Y && y <= GRID_Y + GRID_H) {
+        const c = clamp(Math.floor((x - GRID_X) / CELL), 0, COLS - 1);
+        const r = clamp(Math.floor((y - GRID_Y) / CELL), 0, ROWS - 1);
+        if (c === muncher.c && r === muncher.r) munch();
+        else {
+          const dc = c - muncher.c, dr = r - muncher.r;
+          if (Math.abs(dc) > Math.abs(dr)) moveMuncher(Math.sign(dc), 0);
+          else moveMuncher(0, Math.sign(dr));
+        }
+      }
+      downPt = null;
+    }
+
+    canvas.addEventListener("pointerdown", function (e) {
+      e.preventDefault();
+      const p = screenToDesign(e.clientX, e.clientY);
+      handleDown(p.x, p.y);
+    }, { passive: false });
+
+    canvas.addEventListener("pointerup", function (e) {
+      e.preventDefault();
+      const p = screenToDesign(e.clientX, e.clientY);
+      handleUp(p.x, p.y);
+    }, { passive: false });
+
+    canvas.addEventListener("pointercancel", function () { downPt = null; });
+    document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+    document.addEventListener("dblclick", function (e) { e.preventDefault(); });
+
+    // keyboard, for playing on a laptop too
+    window.addEventListener("keydown", function (e) {
+      const k = e.key;
+      if (state === STATE_TITLE || state === STATE_OVER || state === STATE_CLEAR) {
+        if (k === " " || k === "Enter") { handleDown(-100, -100); e.preventDefault(); }
+        return;
+      }
+      if (k === "ArrowLeft") { moveMuncher(-1, 0); e.preventDefault(); }
+      else if (k === "ArrowRight") { moveMuncher(1, 0); e.preventDefault(); }
+      else if (k === "ArrowUp") { moveMuncher(0, -1); e.preventDefault(); }
+      else if (k === "ArrowDown") { moveMuncher(0, 1); e.preventDefault(); }
+      else if (k === " " || k === "Enter") { munch(); e.preventDefault(); }
+    });
+
+    // ===== update =====
+    function update(dt) {
+      time += dt;
+      flash = Math.max(0, flash - dt * 1.6);
+      shake = Math.max(0, shake - dt * 40);
+      bannerPulse = Math.max(0, bannerPulse - dt * 1.4);
+      muncher.chomp = Math.max(0, muncher.chomp - dt);
+      muncher.squash = Math.max(0, muncher.squash - dt * 4);
+
+      // smooth glide to the square we are standing on
+      const tx = cellCX(muncher.c), ty = cellCY(muncher.r);
+      const k = 1 - Math.pow(0.0005, dt);
+      muncher.px += (tx - muncher.px) * k;
+      muncher.py += (ty - muncher.py) * k;
+
+      for (let i = 0; i < troggles.length; i++) {
+        const t = troggles[i];
+        t.px += (cellCX(t.c) - t.px) * k;
+        t.py += (cellCY(t.r) - t.py) * k;
+        t.bob += dt * 5;
+      }
+
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 620 * dt;
+        s.life -= dt * 1.5;
+        if (s.life <= 0) sparks.splice(i, 1);
+      }
+      for (let i = floaters.length - 1; i >= 0; i--) {
+        const f = floaters[i];
+        f.y -= 42 * dt;
+        f.life -= dt * 1.1;
+        if (f.life <= 0) floaters.splice(i, 1);
+      }
+
+      if (state === STATE_PLAY) {
+        muncher.safe = Math.max(0, muncher.safe - dt);
+        if (leftToMunch <= 0) levelClear();
+        if (troggles.length) {
+          troggleTimer += dt;
+          if (troggleTimer >= troggleEvery) {
+            troggleTimer = 0;
+            stepTroggles();
+          }
+        }
+      } else {
+        clearTimer += dt;
+      }
+    }
+
+    // ===== drawing =====
+    function drawBackground() {
+      const g = ctx.createLinearGradient(0, 0, 0, DESIGN_H);
+      g.addColorStop(0, "#241653");
+      g.addColorStop(0.55, "#1b1140");
+      g.addColorStop(1, "#140d33");
+      ctx.fillStyle = g;
+      ctx.fillRect(-200, -200, DESIGN_W + 400, DESIGN_H + 400);
+
+      // soft stars
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      for (let i = 0; i < 26; i++) {
+        const x = (i * 97 % DESIGN_W);
+        const y = (i * 53 % 190);
+        const r = 1 + (i % 3) * 0.6;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawHeart(x, y, s, filled) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(s, s);
+      ctx.beginPath();
+      ctx.moveTo(0, 3);
+      ctx.bezierCurveTo(-5, -2, -4.2, -7, 0, -4.2);
+      ctx.bezierCurveTo(4.2, -7, 5, -2, 0, 3);
+      ctx.closePath();
+      ctx.fillStyle = filled ? "#ff5d73" : "rgba(255,255,255,0.18)";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawHud() {
+      ctx.textBaseline = "middle";
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "800 22px -apple-system, system-ui, sans-serif";
+      ctx.fillText("LEVEL " + level, 24, 42);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 26px -apple-system, system-ui, sans-serif";
+      ctx.fillText(String(score), 250, 42);
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
+      ctx.font = "700 12px -apple-system, system-ui, sans-serif";
+      ctx.fillText("SCORE", 250, 64);
+
+      for (let i = 0; i < MAX_LIVES; i++) {
+        drawHeart(360 + i * 26, 42, 2.0, i < lives);
+      }
+
+      // mute button (down in the corner, out of the way of little thumbs)
+      ctx.beginPath();
+      ctx.arc(MUTE_CX, MUTE_CY, MUTE_R, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,255,255,0.12)";
+      ctx.fill();
+      ctx.textAlign = "center";
+      ctx.font = "700 22px -apple-system, system-ui, sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(muted ? "🔇" : "🔊", MUTE_CX, MUTE_CY + 1);
+    }
+
+    function drawBanner() {
+      const y = 96, h = 66;
+      const pop = 1 + bannerPulse * 0.04;
+      ctx.save();
+      ctx.translate(250, y + h / 2);
+      ctx.scale(pop, pop);
+      ctx.translate(-250, -(y + h / 2));
+
+      roundRect(22, y, 456, h, 18);
+      ctx.fillStyle = "#ffd166";
+      ctx.fill();
+      roundRect(22, y, 456, h, 18);
+      ctx.strokeStyle = "rgba(0,0,0,0.18)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#3b2200";
+      ctx.font = "800 19px -apple-system, system-ui, sans-serif";
+      ctx.fillText("MUNCH", 250, y + 19);
+
+      let label = rule.label;
+      let size = 24;
+      ctx.font = "800 " + size + "px -apple-system, system-ui, sans-serif";
+      while (ctx.measureText(label).width > 420 && size > 13) {
+        size -= 1;
+        ctx.font = "800 " + size + "px -apple-system, system-ui, sans-serif";
+      }
+      ctx.fillStyle = "#1f1200";
+      ctx.fillText(label, 250, y + 44);
+      ctx.restore();
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#b7a7ff";
+      ctx.font = "700 15px -apple-system, system-ui, sans-serif";
+      ctx.fillText(leftToMunch + (leftToMunch === 1 ? " left to munch!" : " left to munch"), 250, 182);
+    }
+
+    function drawGrid() {
+      // board base
+      roundRect(GRID_X - 10, GRID_Y - 10, GRID_W + 20, GRID_H + 20, 20);
+      ctx.fillStyle = "rgba(255,255,255,0.06)";
+      ctx.fill();
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const x = cellX(c) + 4, y = cellY(r) + 4, w = CELL - 8, h = CELL - 8;
+          const cell = grid[r][c];
+          roundRect(x, y, w, h, 14);
+          if (cell) {
+            ctx.fillStyle = "#fff8e7";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(0,0,0,0.12)";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#2b1b57";
+            let size = cell.text.length > 3 ? 26 : 34;
+            ctx.font = "800 " + size + "px -apple-system, system-ui, sans-serif";
+            while (ctx.measureText(cell.text).width > w - 12 && size > 14) {
+              size -= 2;
+              ctx.font = "800 " + size + "px -apple-system, system-ui, sans-serif";
+            }
+            ctx.fillText(cell.text, x + w / 2, y + h / 2 + 1);
+          } else {
+            ctx.fillStyle = "rgba(0,0,0,0.18)";
+            ctx.fill();
+          }
+
+          if (state !== STATE_TITLE && c === muncher.c && r === muncher.r) {
+            roundRect(x - 3, y - 3, w + 6, h + 6, 16);
+            ctx.strokeStyle = "rgba(126,217,87,0.9)";
+            ctx.lineWidth = 3;
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    // The muncher is a pair of open jaws, so the number it is standing on
+    // stays readable underneath (just like the original Number Munchers).
+    function drawMuncher() {
+      if (state === STATE_PLAY && muncher.safe > 0 && Math.floor(muncher.safe * 10) % 2 === 0) return;
+      drawMuncherAt(muncher.px, muncher.py, 1);
+    }
+
+    function drawMuncherAt(x, y, sc) {
+      const half = 40 * sc;
+      // chomp: jaws snap shut then spring open again
+      const t = clamp(muncher.chomp / 0.3, 0, 1);
+      const gap = (42 - 36 * Math.sin(t * Math.PI)) * sc;
+      const jawH = half - gap / 2;
+      const toothH = 7 * sc;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.lineWidth = 4 * sc;
+      ctx.strokeStyle = "#3f8c28";
+      ctx.fillStyle = "#7ed957";
+
+      // ---- top jaw ----
+      ctx.beginPath();
+      ctx.moveTo(-half, -half + 12 * sc);
+      ctx.quadraticCurveTo(-half, -half, -half + 12 * sc, -half);
+      ctx.lineTo(half - 12 * sc, -half);
+      ctx.quadraticCurveTo(half, -half, half, -half + 12 * sc);
+      ctx.lineTo(half, -half + jawH);
+      // pointy teeth along the bottom edge
+      for (let i = 0; i < 4; i++) {
+        const x1 = half - i * (half * 2 / 4);
+        ctx.lineTo(x1 - half / 4, -half + jawH + toothH);
+        ctx.lineTo(x1 - half / 2, -half + jawH);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ---- bottom jaw ----
+      ctx.beginPath();
+      ctx.moveTo(-half, half - 12 * sc);
+      ctx.quadraticCurveTo(-half, half, -half + 12 * sc, half);
+      ctx.lineTo(half - 12 * sc, half);
+      ctx.quadraticCurveTo(half, half, half, half - 12 * sc);
+      ctx.lineTo(half, half - jawH);
+      for (let i = 0; i < 4; i++) {
+        const x1 = half - i * (half * 2 / 4);
+        ctx.lineTo(x1 - half / 4, half - jawH - toothH);
+        ctx.lineTo(x1 - half / 2, half - jawH);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ---- eyes on the top jaw ----
+      const ey = -half + jawH * 0.45;
+      const er = 10 * sc;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(-16 * sc, ey, er, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(16 * sc, ey, er, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#3f8c28";
+      ctx.lineWidth = 2.5 * sc;
+      ctx.beginPath(); ctx.arc(-16 * sc, ey, er, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(16 * sc, ey, er, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#2a1437";
+      ctx.beginPath(); ctx.arc(-16 * sc, ey + 1 * sc, 5 * sc, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(16 * sc, ey + 1 * sc, 5 * sc, 0, Math.PI * 2); ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawTroggle(t) {
+      const size = 48;
+      const bob = Math.sin(t.bob) * 3;
+      ctx.save();
+      ctx.translate(t.px, t.py + bob);
+
+      // body
+      ctx.beginPath();
+      ctx.moveTo(-size / 2, size / 2);
+      ctx.lineTo(-size / 2, -size * 0.1);
+      ctx.arc(0, -size * 0.1, size / 2, Math.PI, 0);
+      ctx.lineTo(size / 2, size / 2);
+      // wobbly feet
+      for (let i = 0; i < 3; i++) {
+        const x = size / 2 - (i + 1) * (size / 3);
+        ctx.lineTo(x + size / 6, size / 2 - 7);
+        ctx.lineTo(x, size / 2);
+      }
+      ctx.closePath();
+      ctx.fillStyle = t.color;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(0,0,0,0.3)";
+      ctx.stroke();
+
+      // eyes
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(-10, -12, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(10, -12, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#2a1437";
+      const lookX = clamp((muncher.px - t.px) / 60, -1, 1) * 3;
+      ctx.beginPath(); ctx.arc(-10 + lookX, -11, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(10 + lookX, -11, 4.5, 0, Math.PI * 2); ctx.fill();
+
+      // grin
+      ctx.fillStyle = "#2a1437";
+      roundRect(-13, 4, 26, 9, 4);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(-9, 4, 5, 4);
+      ctx.fillRect(-1, 4, 5, 4);
+      ctx.fillRect(7, 4, 5, 4);
+
+      ctx.restore();
+    }
+
+    function drawControls() {
+      // D-pad
+      const pad = [
+        { x: PAD_CX, y: PAD_CY - PAD_GAP, a: "▲" },
+        { x: PAD_CX, y: PAD_CY + PAD_GAP, a: "▼" },
+        { x: PAD_CX - PAD_GAP, y: PAD_CY, a: "◀" },
+        { x: PAD_CX + PAD_GAP, y: PAD_CY, a: "▶" }
+      ];
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < pad.length; i++) {
+        const b = pad[i];
+        roundRect(b.x - PAD_BTN / 2, b.y - PAD_BTN / 2, PAD_BTN, PAD_BTN, 16);
+        ctx.fillStyle = "rgba(255,255,255,0.14)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.22)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "700 24px -apple-system, system-ui, sans-serif";
+        ctx.fillText(b.a, b.x, b.y + 1);
+      }
+
+      // MUNCH button
+      ctx.beginPath();
+      ctx.arc(MUNCH_CX, MUNCH_CY + 5, MUNCH_R, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(MUNCH_CX, MUNCH_CY, MUNCH_R, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffd166";
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "#e0a93c";
+      ctx.stroke();
+      ctx.fillStyle = "#3b2200";
+      ctx.font = "800 26px -apple-system, system-ui, sans-serif";
+      ctx.fillText("MUNCH", MUNCH_CX, MUNCH_CY - 2);
+      ctx.font = "700 13px -apple-system, system-ui, sans-serif";
+      ctx.fillText("tap to eat!", MUNCH_CX, MUNCH_CY + 24);
+    }
+
+    function drawEffects() {
+      for (let i = 0; i < sparks.length; i++) {
+        const s = sparks[i];
+        ctx.globalAlpha = clamp(s.life, 0, 1);
+        ctx.fillStyle = s.color;
+        ctx.fillRect(s.x - 3, s.y - 3, 6, 6);
+      }
+      ctx.globalAlpha = 1;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < floaters.length; i++) {
+        const f = floaters[i];
+        ctx.globalAlpha = clamp(f.life, 0, 1);
+        ctx.fillStyle = f.color;
+        ctx.font = "800 28px -apple-system, system-ui, sans-serif";
+        ctx.fillText(f.text, f.x, f.y);
+      }
+      ctx.globalAlpha = 1;
+
+      if (flash > 0) {
+        ctx.fillStyle = "rgba(255,70,70," + (flash * 0.45) + ")";
+        ctx.fillRect(-200, -200, DESIGN_W + 400, DESIGN_H + 400);
+      }
+    }
+
+    function drawPanel(lines, tapText) {
+      ctx.fillStyle = "rgba(8,5,24,0.88)";
+      ctx.fillRect(-200, -200, DESIGN_W + 400, DESIGN_H + 400);
+
+      // a solid card so the words are easy to read
+      let cardH = 60;
+      for (let i = 0; i < lines.length; i++) cardH += lines[i].size + 22;
+      const cardY = 300 - 70;
+      roundRect(36, cardY, 428, cardH, 26);
+      ctx.fillStyle = "#2a1b63";
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#ffd166";
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      let y = 300;
+      for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        ctx.fillStyle = l.color;
+        ctx.font = "800 " + l.size + "px -apple-system, system-ui, sans-serif";
+        ctx.fillText(l.text, 250, y);
+        y += l.size + 22;
+      }
+      if (tapText) {
+        const pulse = 0.6 + Math.sin(time * 4) * 0.4;
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = "#ffd166";
+        ctx.font = "800 24px -apple-system, system-ui, sans-serif";
+        ctx.fillText(tapText, 250, 700);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function drawTitle() {
+      drawBackground();
+
+      // big friendly muncher on the title, chewing on a number
+      const ty = 330 + Math.sin(time * 2) * 8;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#fff8e7";
+      ctx.font = "800 64px -apple-system, system-ui, sans-serif";
+      ctx.fillText("8", 250, ty + 2);
+      const keepChomp = muncher.chomp;
+      muncher.chomp = (Math.sin(time * 2.4) > 0.72) ? 0.15 : 0;
+      drawMuncherAt(250, ty, 2.0);
+      muncher.chomp = keepChomp;
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "800 46px -apple-system, system-ui, sans-serif";
+      ctx.fillText("NUMBER", 250, 140);
+      ctx.fillStyle = "#7ed957";
+      ctx.font = "800 54px -apple-system, system-ui, sans-serif";
+      ctx.fillText("MUNCHERS", 250, 192);
+      ctx.fillStyle = "#b7a7ff";
+      ctx.font = "700 20px -apple-system, system-ui, sans-serif";
+      ctx.fillText("Livy's Edition", 250, 232);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 19px -apple-system, system-ui, sans-serif";
+      ctx.fillText("Move with the arrows or swipe.", 250, 470);
+      ctx.fillText("Stand on a number and tap MUNCH", 250, 500);
+      ctx.fillText("to eat it — but only the RIGHT ones!", 250, 530);
+      ctx.fillStyle = "#ff8fa6";
+      ctx.fillText("Watch out for the Troggles 👾", 250, 575);
+
+      if (best > 0) {
+        ctx.fillStyle = "#b7a7ff";
+        ctx.font = "700 18px -apple-system, system-ui, sans-serif";
+        ctx.fillText("Best score: " + best, 250, 625);
+      }
+
+      const pulse = 0.6 + Math.sin(time * 4) * 0.4;
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "800 28px -apple-system, system-ui, sans-serif";
+      ctx.fillText("TAP TO PLAY!", 250, 700);
+      ctx.globalAlpha = 1;
+    }
+
+    function draw() {
+      applyTransform();
+      ctx.clearRect(-200, -200, DESIGN_W + 400, DESIGN_H + 400);
+
+      if (state === STATE_TITLE) { drawTitle(); return; }
+
+      if (shake > 0) {
+        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+      }
+
+      drawBackground();
+      drawHud();
+      drawBanner();
+      drawGrid();
+      for (let i = 0; i < troggles.length; i++) drawTroggle(troggles[i]);
+      drawMuncher();
+      drawControls();
+      drawEffects();
+
+      if (state === STATE_CLEAR) {
+        drawPanel([
+          { text: "🎉 LEVEL " + level + " CLEAR! 🎉", size: 34, color: "#ffd166" },
+          { text: "+50 bonus points", size: 24, color: "#8ef08e" },
+          { text: "Score: " + score, size: 28, color: "#ffffff" }
+        ], clearTimer > 0.35 ? "TAP FOR NEXT LEVEL" : "");
+      } else if (state === STATE_OVER) {
+        drawPanel([
+          { text: "GAME OVER", size: 44, color: "#ff8fa6" },
+          { text: "You munched " + score + " points!", size: 26, color: "#ffffff" },
+          { text: "Best: " + best, size: 22, color: "#b7a7ff" },
+          { text: "You got to level " + level, size: 22, color: "#b7a7ff" }
+        ], clearTimer > 0.6 ? "TAP TO PLAY AGAIN" : "");
+      }
+    }
+
+    // ===== main loop =====
+    let lastTime = 0;
+    function frame(ts) {
+      if (!lastTime) lastTime = ts;
+      let dt = (ts - lastTime) / 1000;
+      lastTime = ts;
+      if (dt > 0.05) dt = 0.05;
+      update(dt);
+      draw();
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener("resize", resize);
+    window.addEventListener("orientationchange", function () { setTimeout(resize, 120); });
+    resize();
+    buildLevel();
+    state = STATE_TITLE;
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>
